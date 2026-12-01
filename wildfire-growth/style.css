@@ -1,12 +1,20 @@
 /* ---------------------------------------------------------------- FONT
-   Diatype Condensed is a licensed typeface (ABC Dinamo), so it isn't on a free CDN.
-   Put your licensed font file in a "fonts" folder next to this file and match the
-   file name below. Until then, the page falls back to a similar condensed sans. */
+   Alegreya (SIL Open Font License, free to use and share).
+   Put the two variable .ttf files and OFL.txt in a "fonts" folder next to this file. */
 @font-face {
-  font-family: "Diatype Condensed";
-  src: url("fonts/ABCDiatypeCondensedVariable.woff2") format("woff2-variations"),
-       url("fonts/ABCDiatypeCondensedVariable.woff2") format("woff2");
-  font-weight: 100 900;
+  font-family: "Alegreya";
+  src: url("fonts/Alegreya-VariableFont_wght.ttf") format("truetype-variations"),
+       url("fonts/Alegreya-VariableFont_wght.ttf") format("truetype");
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Alegreya";
+  src: url("fonts/Alegreya-Italic-VariableFont_wght.ttf") format("truetype-variations"),
+       url("fonts/Alegreya-Italic-VariableFont_wght.ttf") format("truetype");
+  font-weight: 400 900;
+  font-style: italic;
   font-display: swap;
 }
 
@@ -16,9 +24,7 @@
   --muted: #6b6b70;
   --rule: #e3e3e6;
   --bar-h: 40px;
-  --font: "Diatype Condensed", "ABC Diatype Condensed Variable", "ABC Diatype Condensed",
-          "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
- 
+  --font: "Alegreya", Georgia, "Times New Roman", serif;
 }
 
 /* ------------------------------------------------------- PAGE SCROLL */
@@ -67,8 +73,16 @@ body {
   display: block;
   width: 100%;
   height: auto;
-  max-height: calc(100svh - 280px);
+  max-height: calc(100svh - 330px);
+  overflow: visible;      /* lets annotations sit just outside a chart's edges */
 }
+/* Pages with two charts: shrink each so both fit on one screen */
+.compact .chart svg { max-height: calc((100svh - 420px) / 2); }
+.compact h3 { margin-top: 14px; }
+.compact p.lede { margin-bottom: 4px; }
+/* The fire-cause page: bars plus the yearly line */
+#fire-size svg { max-height: calc(100svh - 560px); }
+#acres-trend svg { max-height: calc(100svh - 620px); min-height: 150px; margin-top: 6px; }
 
 /* Bottom bar, like an editorial index */
 .bar {
@@ -150,6 +164,34 @@ svg text { font-family: var(--font); }
 .text-link { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .text-link:hover { color: #b5651d; }
 
+/* Lining, even-width numbers so figures line up in charts and tables
+   (Alegreya uses old-style numbers by default) */
+svg text, .data-table, .tooltip, .summary, .controls { font-variant-numeric: lining-nums tabular-nums; }
+
+/* ------------------------------------------------------- ANNOTATIONS */
+.annotation text { font-size: 13.5px; fill: var(--ink);
+                   paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+.annotation .a-title { font-weight: 700; }
+.annotation line { stroke: var(--ink); stroke-width: 1; }
+.annotation circle { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.annotation { pointer-events: none; }
+
+/* ------------------------------------------------- SEARCHED COUNTY */
+.found path { fill: none; stroke: #1d1d1f; stroke-width: 2.5; pointer-events: none; }
+circle.is-found { stroke: #1d1d1f !important; stroke-width: 2 !important; fill-opacity: 1 !important; }
+.data-table tr.is-found td { background: rgba(230, 97, 1, 0.12); font-weight: 600; }
+
+.search { display: inline-flex; align-items: center; gap: 4px; }
+.search input { font: inherit; font-size: 14px; width: 220px; padding: 3px 10px;
+                border: 1px solid #cfc6ba; border-radius: 14px; background: #fff; }
+.search input:focus { outline: 2px solid #e69138; outline-offset: 1px; }
+.search input.not-found { border-color: #b2182b; }
+.search button { font: inherit; font-size: 16px; line-height: 1; border: 0; background: none;
+                 cursor: pointer; color: var(--muted); padding: 0 4px; }
+@media (max-width: 700px) { .search input { width: 140px; } }
+
 ol.sources { font-size: 15px; line-height: 1.45; max-width: 820px; padding-left: 22px; margin: 8px 0 16px; }
 ol.sources li { margin-bottom: 10px; }
 ol.sources a { color: var(--muted); word-break: break-word; }
+
+p.story { font-size: 19px; font-style: italic; color: #b5651d; margin: 0 0 6px; max-width: 760px; }

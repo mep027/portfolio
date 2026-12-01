@@ -15,9 +15,11 @@
   <div class="page-head"><span>00</span><span>Introduction</span></div>
   <div class="page-body">
     <h1>Building Into the Fire Zone</h1>
-    <p class="lede">Building Permits, Drought Condtions, and Fire Perimeters for U.S. counties, 2000–2025.</p>
-      
-    <p class="note">Scroll to move between pages.</p>
+    <p class="lede">Since 2000, the U.S. counties that burned grew about four times faster than counties
+    that faced neither fire nor drought. Why are we building where it burns?</p>
+    <p class="fine">Building permits, drought conditions, and fire perimeters for U.S. counties, 2000–2025.</p>
+    <p class="note">Scroll to move between pages. Type a county into the search box at the bottom
+      to follow it through the maps and charts.</p>
     <p class="note"><a class="text-link" href="#sources">Data sources →</a></p>
   </div>
 </section>
@@ -25,6 +27,7 @@
 <section class="page" data-title="Four kinds of counties">
   <div class="page-head"><span>01</span><span>Four kinds of counties</span></div>
   <div class="page-body">
+    <p class="story">To answer that, start by sorting every county by what it has faced.</p>
     <h2>Four kinds of counties</h2>
     <p class="lede">Counties sorted by what they faced from 2000 to 2025: fire (1% or more of the county burned),
       drought (average drought score in the top 25% of counties), both, or neither.
@@ -37,6 +40,7 @@
 <section class="page" data-title="Where are we building?">
   <div class="page-head"><span>02</span><span>Where are we building?</span></div>
   <div class="page-body">
+    <p class="story">And when you map where we've built the most, it overlaps with where fire burns.</p>
     <h2>Where are we building?</h2>
     <p class="lede">Each county is colored by two things at once: how fast it built new housing
       (permits per 1,000 residents per year, in blue) and how much land burned in a county from fires (in orange).
@@ -53,23 +57,31 @@
 
 <section class="page" data-title="Growth by group">
   <div class="page-head"><span>03</span><span>Growth by group</span></div>
-  <div class="page-body">
+  <div class="page-body compact">
+    <p class="story">And burned counties aren't just building, they're building fastest.</p>
     <h2>Fire counties grew fastest</h2>
     <p class="lede">Counties that burned grew about five times faster than unaffected counties and built
       more housing. Drought-only counties, largely rural farm areas, shrank. Much of this growth is tied 
       to regionalism as people increasinly move West. </p>
     <div id="group-bars" class="chart"></div>
 
-    <h3>How much drought each group lived through</h3>
-    <p class="lede">Average weeks each group spent at a drought level <em>or worse</em>, 2000–2025
-      (about 1,350 weeks in all).</p>
-    <div id="drought-heatmap" class="chart"></div>
+    <h3>What kind of housing they built</h3>
+<p class="lede">Share of all new homes, 2000–2025, by building type. Spread-out single-family homes put more
+  houses at the edge of wildland than apartments do.</p>
+<div id="housing-type" class="chart"></div>
+
+
   </div>
 </section>
+
+
+
+
 
 <section class="page" data-title="What causes fires?">
   <div class="page-head"><span>04</span><span>What causes fires?</span></div>
   <div class="page-body">
+    <p class="story">But fire isn't simple. People start most fires, while lightning burns the most acreage. </p>
     <h2>People start most fires; lightning burns most land</h2>
     <p class="lede">Fires started by people far outnumber lightning fires, but they are usually caught small.
       In the West, lightning fires account for most of the acres burned.</p>
@@ -80,12 +92,14 @@
     </div>
     <div id="fire-size" class="chart"></div>
     <p class="note" id="fire-size-note"></p>
+    <div id="acres-trend" class="chart"></div>
   </div>
 </section>
 
 <section class="page" data-title="Who starts fires">
   <div class="page-head"><span>05</span><span>Who starts the fires</span></div>
   <div class="page-body">
+    <p class="story">And the share started by people is rising.</p>
     <h2>Who starts the fires?</h2>
     <p class="lede">Share of fires started by people, early vs. recent years, for counties grouped by how much
       housing they built. Nationally nearly every fire is human-caused, so look at the West: counties that built
@@ -104,6 +118,7 @@
 <section class="page" data-title="Density and fire">
   <div class="page-head"><span>06</span><span>Density and fire</span></div>
   <div class="page-body">
+    <p class="story">The damage is also regional. The West loses far more land than anywhere else.</p>
     <h2>Do emptier places burn more?</h2>
     <p class="lede">Each dot is a county. Compare how much <em>land</em> burned with how many
       <em>fires</em> started: the two measures can tell different stories about sparse and crowded places.</p>
@@ -127,6 +142,7 @@
 <section class="page" data-title="Building after a fire">
   <div class="page-head"><span>07</span><span>Building after a fire</span></div>
   <div class="page-body">
+    <p class="story"> Still, building hasn't slowed in the places fire has hit.</p>
     <h2>Do people rebuild, or build more, after a fire?</h2>
     <p class="lede">New homes in the 3 years after a big fire, compared with the 3 years before. The gray line is
       the rest of the same state over the same years, so a gap between the lines means building changed
@@ -144,6 +160,7 @@
 <section class="page" data-title="Every fire, one dot">
   <div class="page-head"><span>08</span><span>Every fire, one dot</span></div>
   <div class="page-body">
+    <p class="story">Look fire by fire, and most counties keep their share of their state's new homes, or grow it.</p>
     <h2>Every fire, one dot</h2>
     <p class="lede">Each dot is one county-year fire. Higher dots took a bigger share of their state's new homes
       in the 3 years after the fire than in the 3 years before. Hover for details.</p>
@@ -163,9 +180,10 @@
 <section class="page" data-title="Biggest jumps">
   <div class="page-head"><span>09</span><span>Biggest jumps</span></div>
   <div class="page-body">
+    <p class="story">In some counties, building jumped after a fire, whether from rebuilding or new growth.</p>
     <h2>Biggest building jumps after a fire</h2>
     <p class="lede">Counties whose share of their state's new homes rose the most after a fire, at the size
-      chosen on the previous pages.</p>
+      chosen on the previous pages. Search for a county below to add its fires to the top of the table.</p>
     <div id="rebuild-table" class="table-wrap"></div>
     <p class="note">Permits count new homes, including houses rebuilt after being destroyed, but not repairs. The data
       can't separate a rebuild from a brand-new home, so a jump after a fire could be either. Fires from 2003–2022
@@ -211,6 +229,12 @@
 
 <footer class="bar">
   <a href="#top">Building Into the Fire Zone</a>
+  <span class="search">
+    <input id="county-search" list="county-list" type="text" autocomplete="off"
+           placeholder="Find your county…" aria-label="Find a county">
+    <button id="county-clear" type="button" hidden aria-label="Clear search">×</button>
+    <datalist id="county-list"></datalist>
+  </span>
   <span id="page-label">00 · Introduction</span>
   <span><a href="#sources">Sources</a> · <span id="page-count"></span></span>
 </footer>

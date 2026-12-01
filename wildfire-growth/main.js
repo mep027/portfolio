@@ -24,6 +24,56 @@ function selectGroup(g) {
 }
 function onSelect(f) { selection.listeners.push(f); }
 
+// Searching for a county highlights it in every chart that supports it.
+const search = { fips: null, listeners: [] };
+function selectCounty(fips) { search.fips = fips; search.listeners.forEach(f => f(fips)); }
+function onSearch(f) { search.listeners.push(f); }
+
+// Annotation: a short note, with an optional leader line and ring pointing at `to` ([x, y]).
+// (x, y) is where the first line of text sits; anchor "end" right-aligns the text at x.
+function annotate(parent, { x, y, to, title, text, width = 200, anchor = "start", cls = "" }) {
+  const g = parent.append("g").attr("class", `annotation ${cls}`);
+  const maxChars = Math.max(12, Math.floor(width / 6.4));
+  const wrap = str => {
+    const out = [];
+    let line = "";
+    (str || "").split(/\s+/).filter(Boolean).forEach(w => {
+      if ((line + " " + w).trim().length > maxChars && line) { out.push(line); line = w; }
+      else line = (line + " " + w).trim();
+    });
+    if (line) out.push(line);
+    return out;
+  };
+  const lines = [...wrap(title).map(t => ({ t, bold: true })), ...wrap(text).map(t => ({ t, bold: false }))];
+  if (to) {
+    g.append("line").attr("x1", to[0]).attr("y1", to[1]).attr("x2", x).attr("y2", y - 4);
+    g.append("circle").attr("cx", to[0]).attr("cy", to[1]).attr("r", 4);
+  }
+  const txt = g.append("text").attr("x", x).attr("y", y).attr("text-anchor", anchor);
+  lines.forEach((l, i) => txt.append("tspan").attr("x", x).attr("dy", i === 0 ? 0 : "1.2em")
+      .attr("class", l.bold ? "a-title" : null).text(l.t));
+  return g;
+}
+
+// Spearman rank correlation: 1 = always rise together, 0 = no pattern, -1 = opposite.
+function spearman(xs, ys) {
+  const rank = v => {
+    const idx = v.map((x, i) => [x, i]).sort((a, b) => a[0] - b[0]);
+    const r = new Array(v.length);
+    for (let i = 0; i < idx.length;) {
+      let j = i;
+      while (j + 1 < idx.length && idx[j + 1][0] === idx[i][0]) j++;
+      for (let k = i; k <= j; k++) r[idx[k][1]] = (i + j) / 2;
+      i = j + 1;
+    }
+    return r;
+  };
+  const rx = rank(xs), ry = rank(ys), mx = d3.mean(rx), my = d3.mean(ry);
+  const cov = d3.sum(rx, (v, i) => (v - mx) * (ry[i] - my));
+  return cov / Math.sqrt(d3.sum(rx, v => (v - mx) ** 2) * d3.sum(ry, v => (v - my) ** 2));
+}
+const sign = v => (v > 0 ? "+" : "");
+
 // A small "Highlighting: X (clear)" line placed above a chart.
 function statusLine(containerSel) {
   const el = d3.select(containerSel).insert("div", ":first-child").attr("class", "status");
@@ -97,12 +147,18 @@ Promise.all([
   drawScatter(rows, !!fires);
   drawGroupMap(us, counties, byFips, rows);
   drawGroupBars(rows);
-  drawDroughtHeatmap(weeks);
+  drawHousingType(master, byFips);
+  drawRegionTrends(master, byFips);
+  //drawDroughtScatter(weeks, byFips);
+  //drawDroughtHeatmap(weeks);
   drawHumanShare(fires);
   drawFireSize(sizes);
+  drawAcresTrend(master);
   drawFireRebuild(master);
+  setupSearch(rows);
 }).catch(err => {
-  document.querySelector("main").insertAdjacentHTML("beforeend",
+  console.error(err);
+  document.body.insertAdjacentHTML("afterbegin",
     `<p style="color:#b00">Couldn't load data: ${err}. Open this page through a local server
      or GitHub Pages, with county_groups.csv in the same folder.</p>`);
 });
@@ -133,8 +189,10 @@ function drawMap(us, counties, byFips, rows) {
     return gc == null || fc == null ? "#fff" : palette[gc][fc];
   };
 
+  // Extra band above the map for annotations
   const svg = d3.select("#map").append("svg")
-      .attr("viewBox", [0, 0, width, height]);
+      .attr("viewBox", [0, -86, width, height + 86]);
+  const featById = new Map(counties.map(f => [f.id, f]));
 
   svg.append("path")
       .datum(topojson.feature(us, us.objects.nation))
@@ -207,16 +265,92 @@ function drawMap(us, counties, byFips, rows) {
   spikeLegend.append("text").attr("x", -16).attr("y", 0).attr("dy", "1.1em")
       .attr("text-anchor", "end").attr("fill", "#1d1d1f").text("New homes");
 
- d3.select("#spikes").on("change", function () {
+  // ---- Annotations (colored view): where the "high building + high fire" counties are
+  const median2 = pts => pts.length ? [d3.median(pts, p => p[0]), d3.median(pts, p => p[1])] : null;
+  const centroidOf = fips => { const f = featById.get(fips); const c = f && path.centroid(f);
+                               return c && !isNaN(c[0]) ? c : null; };
+  const colorNotes = svg.append("g");
+  const both = rows.filter(d => growthClass(d.permits_per_1k) === 2 && fireClass(d.pct_burned) === 2);
+  const westBoth = both.filter(d => d.region === "West");
+  if (both.length) {
+    annotate(colorNotes, {
+      x: 20, y: -64, width: 300,
+      to: median2(westBoth.map(d => centroidOf(d.fips)).filter(Boolean)),
+      title: `${Math.round(100 * westBoth.length / both.length)}% of the darkest counties are in the West`,
+      text: `${fmt.int(westBoth.length)} of the ${fmt.int(both.length)} counties high on both building and burning are Western, where fires burn far more land.`,
+    });
+  }
+  // The fastest-building fire counties outside the West, for contrast
+  const otherBoth = both.filter(d => d.region !== "West");
+  if (otherBoth.length) {
+    const [topRegion, topN] = d3.greatest(d3.rollups(otherBoth, v => v.length, d => d.region), d => d[1]);
+    const inTop = otherBoth.filter(d => d.region === topRegion);
+    annotate(colorNotes, {
+      x: 880, y: 490, width: 150,
+      to: median2(inTop.map(d => centroidOf(d.fips)).filter(Boolean)),
+      title: `${fmt.int(otherBoth.length)} more outside the West`,
+      text: `${fmt.int(topN)} of them are in the ${topRegion}.`,
+    });
+  }
+
+  // ---- Annotations (spike view): where the most homes went
+  const spikeNotes = svg.append("g").style("display", "none");
+  const unitsBy = r => d3.sum(rows.filter(d => d.region === r), d => d.total_units || 0);
+  const allUnits = d3.sum(rows, d => d.total_units || 0);
+  if (allUnits) {
+    const sw = unitsBy("South") + unitsBy("West");
+    annotate(spikeNotes, {
+      x: 20, y: -64, width: 420,
+      title: `${Math.round(100 * sw / allUnits)}% of all new homes went to the South and West`,
+      text: `South ${Math.round(100 * unitsBy("South") / allUnits)}%, West ${Math.round(100 * unitsBy("West") / allUnits)}%, Midwest ${Math.round(100 * unitsBy("Midwest") / allUnits)}%, Northeast ${Math.round(100 * unitsBy("Northeast") / allUnits)}%, 2000–2025.`,
+    });
+  }
+  // Label the three tallest spikes
+  const top3 = spikeData.slice().sort((a, b) => b.d.total_units - a.d.total_units).slice(0, 3)
+    .map(o => ({ ...o, tip: [o.c[0], o.c[1] - length(o.d.total_units)] }));
+  const sideOf = o => o.c[0] < 330 ? "west" : o.c[0] > 760 ? "east" : "gulf";
+  // West: the most inland spike (e.g. Arizona) gets the northwest-Pacific slot, the coastal one
+  // (e.g. Los Angeles) the slot just off its coast. East: highest tip gets the highest slot.
+  const slots = { west: [70, 330, 200], east: [120, 250, 380], gulf: [575, 575, 575] };
+  const order = { west: (a, b) => b.c[0] - a.c[0], east: (a, b) => a.tip[1] - b.tip[1], gulf: (a, b) => a.c[0] - b.c[0] };
+  ["west", "east", "gulf"].forEach(side => {
+    top3.filter(o => sideOf(o) === side)
+      .sort(order[side])
+      .forEach((o, i) => annotate(spikeNotes, {
+        x: side === "west" ? 30 : side === "east" ? 900 : o.c[0] + 20 + i * 150,
+        y: slots[side][i], width: 130, anchor: side === "west" ? "end" : "start", to: o.tip,
+        title: `${o.d.name}, ${o.d.state}`, text: `${fmt.int(o.d.total_units)} new homes`,
+      }));
+  });
+
+  d3.select("#spikes").on("change", function () {
     const showSpikes = this.checked;
     const on = showSpikes ? null : "none";
     spikes.style("display", on);
     spikeLegend.style("display", on);
+    spikeNotes.style("display", on);
+    colorNotes.style("display", showSpikes ? "none" : null);
 
     // With spikes on, gray out the counties so the spikes stand out; restore colors when off
     countyPaths.transition().duration(400)
         .attr("fill", f => showSpikes ? "#f2f2f2" : fill(byFips.get(f.id)));
     legend.transition().duration(400).style("opacity", showSpikes ? 0 : 1);
+  });
+
+  // ---- Searched county: outline it and add a short note
+  const found = svg.append("g").attr("class", "found");
+  onSearch(fips => {
+    found.selectAll("*").remove();
+    const f = fips && featById.get(fips), d = fips && byFips.get(fips);
+    if (!f || !d) return;
+    found.append("path").attr("d", path(f));
+    const c = path.centroid(f);
+    annotate(found, {
+      x: c[0] > width - 200 ? c[0] - 18 : c[0] + 18, y: c[1] - 18, to: c, width: 170,
+      anchor: c[0] > width - 200 ? "end" : "start",
+      title: `${d.name}, ${d.state}`,
+      text: `${d.permits_per_1k == null ? "n/a" : fmt.dec1(d.permits_per_1k)} new homes per 1,000 residents/yr; ${fmt.pct(d.pct_burned)} burned`,
+    });
   });
 
   // ---- 3x3 legend
@@ -309,6 +443,57 @@ function drawScatter(rows, hasFireCounts) {
     fires_per_1k_sqmi: "Fires per 1,000 sq mi per year (log scale)",
   };
 
+  const notes = svg.append("g");
+  const found = svg.append("g").attr("class", "found");
+  let curY = null, curMetric = "pct_burned";
+
+  // Note that changes with the chosen measure
+  function drawNotes(metric, y) {
+    notes.selectAll("*").remove();
+    const f2 = d3.format(".2f");
+    if (metric === "pct_burned") {
+      const west = data.filter(d => d.region === "West" && d.pct_burned > 0);
+      const rest = data.filter(d => d.region !== "West" && d.pct_burned > 0);
+      if (!west.length || !rest.length) return;
+      const mw = d3.median(west, d => d.pct_burned), mr = d3.median(rest, d => d.pct_burned);
+      annotate(notes, {
+        x: width - m.right - 12, y: m.top + 16, anchor: "end", width: 280,
+        to: [x(d3.median(west, d => d.density)), y(mw)],
+        title: "Burned land is mostly a Western story",
+        text: `Among counties that burned, the typical Western county lost ${fmt.pct(mw)} of its land, vs. ${fmt.pct(mr)} elsewhere.`,
+      });
+    } else {
+      const v = data.filter(d => d.fires_per_1k_sqmi != null);
+      if (v.length < 10) return;
+      const rho = spearman(v.map(d => d.density), v.map(d => d.fires_per_1k_sqmi));
+      const dense = v.filter(d => d.density >= d3.quantile(v.map(d => d.density).sort(d3.ascending), 0.9));
+      annotate(notes, {
+        x: m.left + 12, y: m.top + 16, width: 290,
+        to: [x(d3.median(dense, d => d.density)), y(Math.max(y.domain()[0], d3.median(dense, d => d.fires_per_1k_sqmi)))],
+        title: rho >= 0.3 ? "More people, more fires" : "People and fire starts are only loosely linked",
+        text: `Rank correlation between density and fires per square mile: ${f2(rho)} (1 = always rise together, 0 = no pattern).`,
+      });
+    }
+  }
+
+  function placeFound() {
+    found.selectAll("*").remove();
+    const d = search.fips && data.find(e => e.fips === search.fips);
+    dots.attr("r", e => e === d ? 6 : 2.6).classed("is-found", e => e === d);
+    if (!d || !curY) return;
+    dots.filter(e => e === d).raise();
+    const v = d[curMetric];
+    if (v == null) return;
+    const c = [x(d.density), v > 0 ? curY(v) : plotBottom + 17];
+    annotate(found, {
+      x: c[0] > width - m.right - 180 ? c[0] - 14 : c[0] + 14, y: c[1] - 14, to: c, width: 160,
+      anchor: c[0] > width - m.right - 180 ? "end" : "start", title: `${d.name}, ${d.state}`,
+      text: curMetric === "pct_burned" ? `${fmt.pct(d.pct_burned)} burned`
+                                       : `${fmt.dec1(d.fires_per_1k_sqmi)} fires per 1,000 sq mi/yr`,
+    });
+  }
+  onSearch(placeFound);
+
   function update(metric, animate) {
     const vals = data.map(d => d[metric]).filter(v => v > 0);
     const lo = d3.quantile(vals.sort(d3.ascending), 0.01);
@@ -331,6 +516,10 @@ function drawScatter(rows, hasFireCounts) {
           if (v <= 0) return plotBottom + 10 + jitter(d) * (zeroBand - 20);
           return y(v);
         });
+
+    curY = y; curMetric = metric;
+    drawNotes(metric, y);
+    placeFound();
   }
 
   if (!hasFireCounts) {
@@ -357,7 +546,9 @@ function drawGroupMap(us, counties, byFips, rows) {
   items.append("span").attr("class", "swatch").style("background", g => GROUP_COLOR(g));
   items.append("span").text(g => `${g} (${fmt.int(counts.get(g) || 0)})`);
 
-  const svg = d3.select("#group-map").append("svg").attr("viewBox", [0, 0, width, height]);
+  // Extra band below the map for annotations
+  const svg = d3.select("#group-map").append("svg").attr("viewBox", [0, 0, width, height + 70]);
+  const featById = new Map(counties.map(f => [f.id, f]));
   svg.append("path").datum(topojson.feature(us, us.objects.nation))
       .attr("fill", "#fff").attr("stroke", "#bbb").attr("d", path);
 
@@ -380,6 +571,42 @@ function drawGroupMap(us, counties, byFips, rows) {
       .datum(topojson.mesh(us, us.objects.states, (a, b) => a !== b))
       .attr("fill", "none").attr("stroke", "#fff").attr("stroke-width", 1).attr("d", path);
 
+  // ---- Annotations: the only counties without data, and why
+  const missing = counties.filter(f => !byFips.get(f.id)?.group);
+  const ctMissing = missing.filter(f => f.id.startsWith("09"));
+  if (ctMissing.length) {
+    const c = path.centroid({ type: "FeatureCollection", features: ctMissing });
+    const [nx, ny] = projection([-73.3, 39.2]);   // longitude, latitude of a point at sea
+    annotate(svg, {
+      x: nx, y: ny, to: c, width: 160,
+      title: "Connecticut: no data",
+      text: "In 2022 its 8 counties were replaced by 9 planning regions, so the county codes don't match.",
+    });
+  }
+  const vc = missing.find(f => f.id === "02261");
+  if (vc) {
+    annotate(svg, {
+      x: 270, y: height + 18, to: path.centroid(vc), width: 330,
+      title: "Valdez-Cordova, Alaska: no data",
+      text: "Split into two census areas in 2019, so it doesn't match the newer county files.",
+    });
+  }
+
+  // ---- Searched county
+  const found = svg.append("g").attr("class", "found");
+  onSearch(fips => {
+    found.selectAll("*").remove();
+    const f = fips && featById.get(fips), d = fips && byFips.get(fips);
+    if (!f || !d) return;
+    found.append("path").attr("d", path(f));
+    const c = path.centroid(f);
+    annotate(found, {
+      x: c[0] > width - 200 ? c[0] - 18 : c[0] + 18, y: c[1] - 18, to: c, width: 160,
+      anchor: c[0] > width - 200 ? "end" : "start",
+      title: `${d.name}, ${d.state}`, text: d.group,
+    });
+  });
+
   statusLine("#group-map");
   onSelect(g => {
     paths.transition().duration(300)
@@ -395,7 +622,8 @@ function drawGroupBars(rows) {
   const m = { top: 46, right: 50, bottom: 10, left: 170 };
   const gap = 70;
   const panelW = (width - m.left - m.right - gap) / 2;
-  const height = m.top + rowH * GROUP_ORDER.length + m.bottom;
+  const noteH = 60;                                  // room for the annotation underneath
+  const height = m.top + rowH * GROUP_ORDER.length + m.bottom + noteH;
 
   const stats = GROUP_ORDER.map(g => {
     const v = rows.filter(d => d.group === g);
@@ -406,8 +634,9 @@ function drawGroupBars(rows) {
     };
   });
 
-  const y = d3.scaleBand(GROUP_ORDER, [m.top, height - m.bottom]).padding(0.28);
+  const y = d3.scaleBand(GROUP_ORDER, [m.top, height - m.bottom - noteH]).padding(0.28);
   const svg = d3.select("#group-bars").append("svg").attr("viewBox", [0, 0, width, height]);
+  const xs = {};
 
   const panels = [
     { key: "growth", title: "Median population growth since 2000", unit: "%", x0: m.left },
@@ -418,10 +647,11 @@ function drawGroupBars(rows) {
   panels.forEach(p => {
     const vals = stats.map(s => s[p.key]).filter(v => v != null);
     const x = d3.scaleLinear([Math.min(0, d3.min(vals)), Math.max(0, d3.max(vals))], [p.x0, p.x0 + panelW]).nice();
+    xs[p.key] = x;
     const g = svg.append("g");
     g.append("text").attr("x", p.x0).attr("y", 18).attr("class", "panel-title").text(p.title);
     g.append("line").attr("x1", x(0)).attr("x2", x(0))
-        .attr("y1", m.top - 6).attr("y2", height - m.bottom).attr("stroke", "#999");
+        .attr("y1", m.top - 6).attr("y2", height - m.bottom - noteH).attr("stroke", "#999");
     const b = g.selectAll("g.bar").data(stats).join("g").attr("class", "bar clickable")
         .on("click", (e, d) => selectGroup(d.group));
     b.append("rect")
@@ -450,6 +680,20 @@ function drawGroupBars(rows) {
       .attr("class", "row-label").text(d => d.group);
   labels.append("text").attr("text-anchor", "end").attr("dy", "1.05em")
       .attr("class", "row-sub").text(d => `${fmt.int(d.n)} counties`);
+
+  // ---- Annotation: how much faster the burned counties grew than "Neither"
+  const S = Object.fromEntries(stats.map(s => [s.group, s]));
+  const base = S["Neither"]?.growth;
+  const fireGroups = ["Fire only", "Fire + Drought"].filter(g => S[g]?.growth != null);
+  if (base > 0 && fireGroups.length) {
+    const fastest = fireGroups.reduce((a, b) => S[a].growth >= S[b].growth ? a : b);
+    const ratio = S[fastest].growth / base;
+    annotate(svg, {
+      x: m.left, y: height - noteH + 18, width: 2 * panelW,
+      title: `${fastest} counties grew about ${d3.format(".1f")(ratio)}× as fast`,
+      text: `as counties with neither fire nor drought (median ${sign(S[fastest].growth)}${fmt.dec1(S[fastest].growth)}% vs. ${sign(base)}${fmt.dec1(base)}%).`,
+    });
+  }
 
   onSelect(g => {
     bars.forEach(b => b.transition().duration(200).attr("opacity", d => !g || d.group === g ? 1 : 0.25));
@@ -665,9 +909,24 @@ function drawFireSize(sizes) {
   groups.append("text").attr("x", m.left - 10).attr("y", barH + barGap + barH / 2).attr("dy", "0.35em")
       .attr("text-anchor", "end").attr("class", "row-sub").text("Share of acres burned");
 
+  const sizeNote = svg.append("g");
+
   function update(period, animate) {
     const data = build(period);
     const t = svg.transition().duration(animate ? 600 : 0);
+
+    // Annotation above the West bars: lightning's share of fires vs. of acres
+    sizeNote.selectAll("*").remove();
+    const west = data.find(d => d.region === "West");
+    if (west) {
+      const fShare = west.bars[0].segs.find(s => s.cause === "Natural").share;
+      const aShare = west.bars[1].segs.find(s => s.cause === "Natural").share;
+      annotate(sizeNote, {
+        x: m.left, y: gy(REGIONS.indexOf("West")) - 11, width: 700,
+        title: `In the West, lightning starts ${Math.round(100 * fShare)}% of fires but burns ${Math.round(100 * aShare)}% of the land.`,
+      });
+    }
+
     groups.data(data.map(d => d.region)).each(function (region, i) {
       const d = data[i];
       const segs = d.bars.flatMap((b, bi) => b.segs.map(s => ({ ...s, bi, measure: b.measure, region })));
@@ -856,10 +1115,41 @@ function drawFireRebuild(master) {
       Share of ${e.state}'s new homes: ${share(e.shareBefore)} → ${share(e.shareAfter)}<br>
       <b>Change in share: ${sharePts(e.shareChange)}</b>`;
 
+  // Compare the three fire sizes once, for the annotation on the line chart
+  const SIZES = [1000, 10000, 50000];
+  const bySize = SIZES.map(s => {
+    const ev = analyze(s).filter(e => e.excess != null);
+    return { size: s, n: ev.length, gap: ev.length ? d3.median(ev, e => e.excess) : null };
+  });
+  const gaps = bySize.filter(b => b.gap != null);
+  const STEP = 0.02;   // a 2-point difference counts as a real change
+  const rising = gaps.length === 3 && gaps[1].gap - gaps[0].gap >= STEP && gaps[2].gap - gaps[1].gap >= STEP;
+  const falling = gaps.length === 3 && gaps[0].gap - gaps[1].gap >= STEP && gaps[1].gap - gaps[2].gap >= STEP;
+  const lineNote = lineSvg.append("g");
+
+  let lastShare = [], lastMin = 10000;
+  const highlightDots = () => {
+    dotG.selectAll("circle").classed("is-found", e => e.fips === search.fips)
+      .filter(e => e.fips === search.fips).raise();
+  };
+  onSearch(() => { highlightDots(); renderTable(); });
+
   function update(minAcres, animate) {
     const events = analyze(minAcres);
     const withCtl = events.filter(e => e.excess != null);
     const t = d3.transition().duration(animate ? 600 : 0);
+
+    // Annotation: does the building gap grow with fire size?
+    lineNote.selectAll("*").remove();
+    const ptsTxt = v => v == null ? "n/a" : `${v >= 0 ? "+" : ""}${Math.round(100 * v)} pts`;
+    annotate(lineNote, {
+      x: m.left + 12, y: m.top + 14, width: 420,
+      title: rising ? "The bigger the fire, the bigger the building bump"
+           : falling ? "Bigger fires are followed by less building, not more"
+           : "Fire size doesn't change the pattern much",
+      text: "Typical gap vs. rest of state — " + bySize.map(b =>
+        `${fmt.int(b.size)}+ acres: ${ptsTxt(b.gap)}${b.size === minAcres ? " (shown)" : ""}`).join(" · "),
+    });
 
     // Summary sentence
     if (!events.length) {
@@ -901,7 +1191,13 @@ function drawFireRebuild(master) {
     lg2.select("path").transition(t).attr("d", d => line(d.pts));
     lg2.select("text.end-label").transition(t)
         .attr("x", x(ks.at(-1)) + 12)
-        .attr("y", d => { const p = d.pts.at(-1); return p.v != null && isFinite(p.v) ? y(p.v) : -100; });
+        .attr("y", (d, i) => {
+          const endY = l => { const p = l.pts.at(-1); return p.v != null && isFinite(p.v) ? y(p.v) : -100; };
+          const a = endY(lines[0]), b = endY(lines[1]);
+          if (Math.abs(a - b) >= 16) return endY(d);
+          const mid = (a + b) / 2, upper = a <= b ? 0 : 1;   // push the higher line's label up
+          return i === upper ? mid - 9 : mid + 9;
+        });
     lg2.selectAll("circle").data(d => d.pts.map(p => ({ ...p, color: d.color, label: d.label })))
       .join("circle").attr("r", 4.5).attr("fill", p => p.color)
         .on("mousemove", (event, p) => showTip(event, `<b>${p.label}</b><br>${kLabel(p.k)}:
@@ -934,16 +1230,38 @@ function drawFireRebuild(master) {
         .attr("cx", e => dx(e.acres))
         .attr("cy", e => dy(e.shareChange));
 
-    // 3. Table of the biggest share jumps
-    const top = shareEvents.filter(e => e.before >= 20)
+    lastShare = shareEvents; lastMin = minAcres;
+    highlightDots();
+    renderTable();
+  }
+
+  // 3. Table of the biggest share jumps, plus the searched county's fires
+  function renderTable() {
+    const top = lastShare.filter(e => e.before >= 20)
       .sort((a, b) => d3.descending(a.shareChange, b.shareChange)).slice(0, 10);
+    const mine = search.fips ? lastShare.filter(e => e.fips === search.fips) : [];
+    const rowsData = [...mine.map(e => ({ ...e, mine: true })),
+                      ...top.filter(e => !mine.includes(e))];
     tableBox.html("");
+
+    if (search.fips) {
+      const s = series.find(z => z.fips === search.fips);
+      tableBox.append("p").attr("class", "summary").html(s
+        ? (mine.length
+            ? `<b>${s.name}, ${s.state}</b> had ${mine.length} qualifying fire${mine.length > 1 ? "s" : ""} of
+               ${fmt.int(lastMin)}+ acres, highlighted at the top.`
+            : `<b>${s.name}, ${s.state}</b> had no fire of ${fmt.int(lastMin)}+ acres in 2003–2022 with enough
+               building data. Try a smaller fire size.`)
+        : "That county isn't in the building data.");
+    }
+
     const table = tableBox.append("table").attr("class", "data-table");
     table.append("thead").append("tr").selectAll("th")
       .data(["County", "Fire year", "Acres burned", "New homes/yr before", "After",
              "Share of state before", "After", "Change in share"])
       .join("th").text(d => d);
-    const tr = table.append("tbody").selectAll("tr").data(top).join("tr");
+    const tr = table.append("tbody").selectAll("tr").data(rowsData).join("tr")
+        .classed("is-found", e => e.mine);
     tr.append("td").text(e => `${e.name}, ${e.state}`);
     tr.append("td").text(e => e.year);
     tr.append("td").text(e => fmt.int(e.acres));
@@ -952,7 +1270,7 @@ function drawFireRebuild(master) {
     tr.append("td").text(e => share(e.shareBefore));
     tr.append("td").text(e => share(e.shareAfter));
     tr.append("td").append("b").text(e => sharePts(e.shareChange));
-    if (!top.length) tableBox.append("p").attr("class", "note").text("No qualifying fires at this size.");
+    if (!rowsData.length) tableBox.append("p").attr("class", "note").text("No qualifying fires at this size.");
   }
 
   // Two sets of size buttons (one on the line page, one on the dot page) stay in sync
@@ -977,7 +1295,7 @@ function drawFireRebuild(master) {
     current = i;
     const p = pages[i];
     label.textContent = `${String(i).padStart(2, "0")} · ${p.dataset.title}`;
-    count.textContent = `${i + 1} / ${pages.length}`;
+    count.textContent = `${String(i).padStart(2, "0")} / ${String(pages.length - 1).padStart(2, "0")}`;
   };
   setCurrent(0);
 
@@ -996,3 +1314,370 @@ function drawFireRebuild(master) {
     pages[i].scrollIntoView({ behavior: "smooth" });
   });
 })();
+
+/* ------------------------------------------- DROUGHT vs. FIRE (scatter) */
+// One dot per county: weeks spent at a drought level (or worse) vs. % of the county burned.
+function drawDroughtScatter(weeks, byFips) {
+  const box = d3.select("#drought-scatter");
+  if (!weeks || !weeks.length || !("fips" in weeks[0])) {
+    box.append("p").attr("class", "note")
+      .text("Add drought_weeks_by_county.csv (with a fips column) to this folder to see this chart.");
+    return;
+  }
+  const LEVEL_NAME = { D0: "abnormally dry", D1: "moderate drought", D2: "severe drought",
+                       D3: "extreme drought", D4: "exceptional drought" };
+  const regions = ["West", "South", "Midwest", "Northeast"];
+  const color = d3.scaleOrdinal(regions, REGION_COLORS);
+
+  // Join each county's drought weeks to its burned share from county_groups.csv
+  const data = weeks.map(w => {
+    const c = byFips.get(w.fips.padStart(5, "0"));
+    if (!c || c.pct_burned == null) return null;
+    return { ...c, D0: num(w.weeks_D0), D1: num(w.weeks_D1), D2: num(w.weeks_D2),
+             D3: num(w.weeks_D3), D4: num(w.weeks_D4) };
+  }).filter(Boolean);
+
+  const width = 975, height = 520;
+  const m = { top: 20, right: 150, bottom: 56, left: 70 };
+  const zeroBand = 34;                          // strip for counties with no burned area
+  const plotBottom = height - m.bottom - zeroBand;
+
+  const svg = box.append("svg").attr("viewBox", [0, 0, width, height]);
+  const gridY = svg.append("g").attr("class", "grid").attr("transform", `translate(${m.left},0)`);
+  const axisX = svg.append("g").attr("class", "axis").attr("transform", `translate(0,${height - m.bottom})`);
+  const axisY = svg.append("g").attr("class", "axis").attr("transform", `translate(${m.left},0)`);
+  const xLabel = svg.append("text").attr("class", "axis-label")
+      .attr("x", (m.left + width - m.right) / 2).attr("y", height - 14).attr("text-anchor", "middle");
+  svg.append("text").attr("class", "axis-label")
+      .attr("transform", `translate(18,${(m.top + plotBottom) / 2}) rotate(-90)`)
+      .attr("text-anchor", "middle").text("% of county burned, 2000–2025 (log scale)");
+
+  // "No fire" strip
+  svg.append("rect").attr("x", m.left).attr("y", plotBottom + 6)
+      .attr("width", width - m.right - m.left).attr("height", zeroBand - 12).attr("fill", "rgba(0,0,0,0.04)");
+  svg.append("text").attr("x", m.left - 8).attr("y", plotBottom + zeroBand / 2 + 4)
+      .attr("text-anchor", "end").attr("font-size", 11).attr("fill", "#6b6b70").text("No fire");
+
+  // y: % burned, log scale (same idea as the density scatter)
+  const vals = data.map(d => d.pct_burned).filter(v => v > 0).sort(d3.ascending);
+  const y = d3.scaleLog([d3.quantileSorted(vals, 0.01) || 0.001, d3.max(vals) || 1], [plotBottom, m.top])
+      .nice().clamp(true);
+  axisY.call(d3.axisLeft(y).ticks(6, "~g"));
+  gridY.call(d3.axisLeft(y).ticks(6).tickSize(-(width - m.left - m.right)).tickFormat(""))
+       .call(g => g.select(".domain").remove());
+
+  const jitter = d => ((parseInt(d.fips, 10) * 9301 + 49297) % 233280) / 233280;
+  const yPos = d => d.pct_burned > 0 ? y(d.pct_burned) : plotBottom + 10 + jitter(d) * (zeroBand - 20);
+
+  const dots = svg.append("g").selectAll("circle").data(data, d => d.fips).join("circle")
+      .attr("r", 2.6).attr("fill", d => color(d.region) ?? "#999").attr("fill-opacity", 0.55)
+      .attr("cy", yPos);
+
+  // Trend: median % burned within bins of drought weeks
+  const trend = svg.append("path").attr("fill", "none").attr("stroke", "#1d1d1f")
+      .attr("stroke-width", 2.5).attr("stroke-opacity", 0.8);
+
+  // Legend
+  const lg = svg.append("g").attr("transform", `translate(${width - m.right + 24},${m.top + 8})`);
+  regions.forEach((r, i) => {
+    const row = lg.append("g").attr("transform", `translate(0,${i * 20})`);
+    row.append("circle").attr("r", 5).attr("fill", color(r)).attr("fill-opacity", 0.8);
+    row.append("text").attr("x", 12).attr("dy", "0.35em").attr("font-size", 12).text(r);
+  });
+  const tl = lg.append("g").attr("transform", `translate(0,${regions.length * 20 + 10})`);
+  tl.append("line").attr("x1", -6).attr("x2", 6).attr("stroke", "#1d1d1f").attr("stroke-width", 2.5);
+  tl.append("text").attr("x", 12).attr("dy", "0.35em").attr("font-size", 12).text("Median");
+
+  function update(level, animate) {
+    const t = svg.transition().duration(animate ? 600 : 0);
+    const maxW = d3.max(data, d => d[level]) || 1;
+    const x = d3.scaleLinear([0, maxW], [m.left, width - m.right]).nice();
+    axisX.transition(t).call(d3.axisBottom(x).ticks(8));
+    xLabel.text(`Weeks in ${LEVEL_NAME[level]} or worse, 2000–2025`);
+
+    dots.on("mousemove", (event, d) => showTip(event, `<b>${d.name}, ${d.state}</b><br>
+          ${fmt.int(d[level])} weeks at ${level} or worse (${fmt.dec1(d[level] / 52.18)} years)<br>
+          Burned (2000–2025): ${fmt.pct(d.pct_burned)} of county<br>${d.group}`))
+        .on("mouseleave", hideTip)
+      .transition(t).attr("cx", d => x(d[level]));
+
+    // Median % burned (including counties with 0) in 12 equal-width bins of drought weeks
+    const bins = d3.bin().value(d => d[level]).domain(x.domain()).thresholds(12)(data)
+      .filter(b => b.length >= 20)
+      .map(b => ({ x: (b.x0 + b.x1) / 2, v: d3.median(b, d => d.pct_burned) }));
+    const line = d3.line().defined(p => p.v > 0).x(p => x(p.x)).y(p => y(p.v)).curve(d3.curveMonotoneX);
+    trend.transition(t).attr("d", line(bins));
+  }
+
+  // Fade counties outside a clicked group, like the other charts
+  onSelect(g => dots.transition().duration(300)
+      .attr("fill-opacity", d => !g || d.group === g ? 0.55 : 0.06));
+
+  update("D1", false);
+  d3.selectAll("input[name=drought-level]").on("change", function () { update(this.value, true); });
+}
+
+
+
+
+/* ------------------------------------------------ HOUSING TYPE BY GROUP */
+// Share of all new homes in each group that were single-family, 2-4 unit, or 5+ unit buildings.
+function drawHousingType(master, byFips) {
+  const box = d3.select("#housing-type");
+  if (!master || !("units_1" in master[0])) {
+    box.append("p").attr("class", "note").text("Add county_year_master.csv to this folder to see this chart.");
+    return;
+  }
+  const TYPES = [
+    { key: "single", label: "Single-family homes", color: "#2f6fa8" },
+    { key: "small", label: "2–4 unit buildings", color: "#8fb8de" },
+    { key: "apts", label: "Apartments (5+ units)", color: "#c9c3b6" },
+  ];
+
+  // Total units by type for each county, then by group
+  const byCounty = d3.rollup(master, v => ({
+    single: d3.sum(v, d => num(d.units_1) || 0),
+    small: d3.sum(v, d => (num(d.units_2) || 0) + (num(d.units_3_4) || 0)),
+    apts: d3.sum(v, d => num(d.units_5plus) || 0),
+  }), d => d.fips.padStart(5, "0"));
+
+  const stats = GROUP_ORDER.map(g => {
+    const counties = [...byCounty].filter(([f]) => byFips.get(f)?.group === g).map(([, u]) => u);
+    const tot = { single: d3.sum(counties, u => u.single), small: d3.sum(counties, u => u.small),
+                  apts: d3.sum(counties, u => u.apts) };
+    const all = tot.single + tot.small + tot.apts;
+    const sfShares = counties.filter(u => u.single + u.small + u.apts > 0)
+      .map(u => u.single / (u.single + u.small + u.apts));
+    let x0 = 0;
+    return { group: g, all, medianSF: d3.median(sfShares),
+      segs: TYPES.map(t => { const s = all ? tot[t.key] / all : 0;
+        const seg = { ...t, value: tot[t.key], share: s, x0, x1: x0 + s }; x0 += s; return seg; }) };
+  });
+
+  const width = 975, rowH = 46;
+  const m = { top: 44, right: 30, bottom: 64, left: 170 };   // bottom leaves room for the annotation
+  const height = m.top + rowH * GROUP_ORDER.length + m.bottom;
+  const x = d3.scaleLinear([0, 1], [m.left, width - m.right]);
+  const y = d3.scaleBand(GROUP_ORDER, [m.top, height - m.bottom]).padding(0.28);
+  const svg = box.append("svg").attr("viewBox", [0, 0, width, height]);
+
+  // ---- Annotation: single-family share in the typical burned county vs. "Neither"
+  const S = Object.fromEntries(stats.map(s => [s.group, s]));
+  const fireSF = d3.median(["Fire only", "Fire + Drought"].map(g => S[g]?.medianSF).filter(v => v != null));
+  const noneSF = S["Neither"]?.medianSF;
+  if (fireSF != null && noneSF != null) {
+    const diff = Math.round(100 * (fireSF - noneSF));
+    annotate(svg, {
+      x: m.left, y: height - m.bottom + 30, width: 760,
+      title: diff >= 3 ? "Burned counties build more single-family homes"
+           : diff <= -3 ? "Burned counties build fewer single-family homes"
+           : "Housing type barely differs between groups",
+      text: `In the typical burned county, ${Math.round(100 * fireSF)}% of new homes were single-family, vs. ${Math.round(100 * noneSF)}% in counties with neither fire nor drought.`,
+    });
+  }
+
+  // Legend
+  const lg = svg.append("g").attr("transform", `translate(${m.left},16)`);
+  TYPES.forEach((t, i) => {
+    const it = lg.append("g").attr("transform", `translate(${i * 200},0)`);
+    it.append("rect").attr("width", 14).attr("height", 14).attr("y", -7).attr("rx", 2).attr("fill", t.color);
+    it.append("text").attr("x", 20).attr("dy", "0.35em").attr("class", "row-sub").text(t.label);
+  });
+
+  const rows = svg.append("g").selectAll("g").data(stats).join("g")
+      .attr("class", "clickable").on("click", (e, d) => selectGroup(d.group));
+  rows.append("text").attr("x", m.left - 12).attr("y", d => y(d.group) + y.bandwidth() / 2)
+      .attr("dy", "-0.15em").attr("text-anchor", "end").attr("class", "row-label").text(d => d.group);
+  rows.append("text").attr("x", m.left - 12).attr("y", d => y(d.group) + y.bandwidth() / 2)
+      .attr("dy", "1.05em").attr("text-anchor", "end").attr("class", "row-sub")
+      .text(d => `${fmt.int(d.all)} new homes`);
+
+  const seg = rows.selectAll("g.seg").data(d => d.segs.map(s => ({ ...s, row: d }))).join("g").attr("class", "seg");
+  seg.append("rect")
+      .attr("x", s => x(s.x0)).attr("width", s => Math.max(0, x(s.x1) - x(s.x0)))
+      .attr("y", s => y(s.row.group)).attr("height", y.bandwidth()).attr("fill", s => s.color);
+  seg.append("text").attr("class", "seg-label").attr("dy", "0.35em").attr("text-anchor", "middle")
+      .attr("x", s => (x(s.x0) + x(s.x1)) / 2).attr("y", s => y(s.row.group) + y.bandwidth() / 2)
+      .style("fill", s => s.key === "single" ? "#fff" : "#1d1d1f")   // style, so it beats the CSS class
+      .text(s => x(s.x1) - x(s.x0) > 44 ? `${Math.round(100 * s.share)}%` : "");
+  seg.on("mousemove", (event, s) => showTip(event, `<b>${s.row.group}: ${s.label}</b><br>
+        ${fmt.int(s.value)} of ${fmt.int(s.row.all)} new homes (${fmt.dec1(100 * s.share)}%)<br>
+        Typical county: ${fmt.dec1(100 * (s.row.medianSF ?? 0))}% single-family`))
+     .on("mouseleave", hideTip);
+
+  onSelect(g => rows.transition().duration(200).attr("opacity", d => !g || d.group === g ? 1 : 0.3));
+}
+
+/* ------------------------------------------- FIRE AND BUILDING OVER TIME */
+// For each region: new homes and acres burned per year, each relative to its own 2000-2025 average.
+function drawRegionTrends(master, byFips) {
+  const box = d3.select("#region-trends");
+  if (box.empty()) return;      // chart not on the page
+  if (!master) {
+    box.append("p").attr("class", "note").text("Add county_year_master.csv to this folder to see this chart.");
+    return;
+  }
+  const REGIONS = ["West", "South", "Midwest", "Northeast"];
+  const SERIES = [
+    { key: "units", label: "New homes", color: "#2f6fa8" },
+    { key: "acres", label: "Acres burned (3-yr avg.)", color: "#e66101" },
+  ];
+  const years = d3.range(2000, 2026);
+
+  const sums = d3.rollup(master, v => ({
+    units: d3.sum(v, d => num(d.units_total) || 0),
+    acres: d3.sum(v, d => num(d.acres_burned) || 0),
+  }), d => byFips.get(d.fips.padStart(5, "0"))?.region, d => +d.year);
+
+  // Each region's series, smoothed (acres) and indexed so 100 = that region's average year
+  const panels = REGIONS.map(r => {
+    const byYear = sums.get(r) || new Map();
+    const raw = k => years.map(yr => byYear.get(yr)?.[k] ?? 0);
+    const smooth = arr => arr.map((_, i) => d3.mean(arr.slice(Math.max(0, i - 1), i + 2)));
+    const index = (arr, rawArr) => { const avg = d3.mean(arr); return arr.map((v, i) =>
+      ({ year: years[i], v: avg ? 100 * v / avg : null, raw: rawArr[i] })); };
+    const units = raw("units"), acres = raw("acres");
+    return { region: r, lines: [
+      { ...SERIES[0], pts: index(units, units) },
+      { ...SERIES[1], pts: index(smooth(acres), acres) },
+    ]};
+  });
+
+  const width = 975, height = 300, gap = 22;
+  const m = { top: 46, right: 10, bottom: 34, left: 44 };
+  const pw = (width - m.left - m.right - gap * (REGIONS.length - 1)) / REGIONS.length;
+  const maxV = d3.max(panels, p => d3.max(p.lines, l => d3.max(l.pts, d => d.v))) || 200;
+  const y = d3.scaleLinear([0, Math.min(maxV, 400)], [height - m.bottom, m.top]).nice().clamp(true);
+
+  const svg = box.append("svg").attr("viewBox", [0, 0, width, height]);
+  const lg = svg.append("g").attr("transform", `translate(${m.left},14)`);
+  SERIES.forEach((s, i) => {
+    const it = lg.append("g").attr("transform", `translate(${i * 220},0)`);
+    it.append("line").attr("x1", 0).attr("x2", 18).attr("stroke", s.color).attr("stroke-width", 3);
+    it.append("text").attr("x", 24).attr("dy", "0.35em").attr("class", "row-sub").text(s.label);
+  });
+  lg.append("text").attr("x", 470).attr("dy", "0.35em").attr("class", "row-sub")
+      .text("100 = that region's average year, 2000–2025");
+
+  svg.append("g").attr("class", "axis").attr("transform", `translate(${m.left},0)`)
+      .call(d3.axisLeft(y).ticks(4));
+
+  panels.forEach((p, i) => {
+    const x0 = m.left + i * (pw + gap);
+    const x = d3.scaleLinear([2000, 2025], [x0, x0 + pw]);
+    const g = svg.append("g");
+    g.append("g").attr("class", "grid")
+        .call(d3.axisLeft(y).ticks(4).tickSize(-pw).tickFormat("")).attr("transform", `translate(${x0},0)`)
+        .call(a => a.select(".domain").remove());
+    g.append("line").attr("x1", x0).attr("x2", x0 + pw).attr("y1", y(100)).attr("y2", y(100))
+        .attr("stroke", "#999").attr("stroke-dasharray", "3 3");
+    g.append("g").attr("class", "axis").attr("transform", `translate(0,${height - m.bottom})`)
+        .call(d3.axisBottom(x).tickValues([2000, 2010, 2020]).tickFormat(d3.format("d")));
+    g.append("text").attr("x", x0).attr("y", m.top - 8).attr("class", "row-label").text(p.region);
+
+    const line = d3.line().defined(d => d.v != null).x(d => x(d.year)).y(d => y(d.v));
+    g.selectAll("path.l").data(p.lines).join("path").attr("class", "l")
+        .attr("fill", "none").attr("stroke", l => l.color).attr("stroke-width", 2.5).attr("d", l => line(l.pts));
+
+    // Hover: nearest year
+    g.append("rect").attr("x", x0).attr("y", m.top).attr("width", pw).attr("height", height - m.top - m.bottom)
+        .attr("fill", "transparent")
+        .on("mousemove", event => {
+          const yr = Math.max(2000, Math.min(2025, Math.round(x.invert(d3.pointer(event)[0]))));
+          const u = p.lines[0].pts.find(d => d.year === yr), a = p.lines[1].pts.find(d => d.year === yr);
+          showTip(event, `<b>${p.region}, ${yr}</b><br>
+            New homes: ${fmt.int(u.raw)} (${fmt.int(u.v)} vs. avg. 100)<br>
+            Acres burned: ${fmt.int(a.raw)} (3-yr avg. index ${fmt.int(a.v)})`);
+        })
+        .on("mouseleave", hideTip);
+  });
+}
+/* ------------------------------------------------------- COUNTY SEARCH */
+// A search box in the bottom bar. Picking a county highlights it on both maps,
+// the density scatter, the after-fire dots, and the biggest-jumps table.
+function setupSearch(rows) {
+  const input = document.getElementById("county-search");
+  const list = document.getElementById("county-list");
+  const clear = document.getElementById("county-clear");
+  if (!input || !list) return;
+
+  const label = d => `${d.name}, ${d.state}`;
+  const byLabel = new Map(rows.filter(d => d.name).map(d => [label(d).toLowerCase(), d.fips]));
+  list.innerHTML = [...rows].filter(d => d.name)
+    .sort((a, b) => d3.ascending(label(a), label(b)))
+    .map(d => `<option value="${label(d).replace(/"/g, "&quot;")}"></option>`).join("");
+
+  const apply = () => {
+    const v = input.value.trim().toLowerCase();
+    if (!v) { selectCounty(null); clear.hidden = true; input.classList.remove("not-found"); return; }
+    const fips = byLabel.get(v);
+    input.classList.toggle("not-found", !fips);
+    if (fips) { selectCounty(fips); clear.hidden = false; }
+  };
+  input.addEventListener("change", apply);
+  input.addEventListener("keydown", e => { if (e.key === "Enter") apply(); });
+  clear.addEventListener("click", () => { input.value = ""; apply(); input.focus(); });
+}
+
+/* ------------------------------------------- ACRES BURNED PER YEAR (U.S.) */
+// Total acres burned across all counties, each year. The fire perimeter source changes in 2020
+// (IFPH before, WFIGS after), so that break is marked on the chart.
+function drawAcresTrend(master) {
+  const box = d3.select("#acres-trend");
+  if (box.empty()) return;
+  if (!master) {
+    box.append("p").attr("class", "note").text("Add county_year_master.csv to this folder to see this chart.");
+    return;
+  }
+  const data = d3.rollups(master, v => d3.sum(v, d => num(d.acres_burned) || 0), d => +d.year)
+    .map(([year, acres]) => ({ year, acres })).filter(d => d.year >= 2000 && d.year <= 2025)
+    .sort((a, b) => a.year - b.year);
+  if (!data.length) return;
+
+  const width = 975, height = 230;
+  const m = { top: 30, right: 30, bottom: 30, left: 64 };
+  const x = d3.scaleLinear(d3.extent(data, d => d.year), [m.left, width - m.right]);
+  const y = d3.scaleLinear([0, d3.max(data, d => d.acres)], [height - m.bottom, m.top]).nice();
+  const svg = box.append("svg").attr("viewBox", [0, 0, width, height]);
+
+  svg.append("g").attr("class", "grid").attr("transform", `translate(${m.left},0)`)
+      .call(d3.axisLeft(y).ticks(4).tickSize(-(width - m.left - m.right)).tickFormat(""))
+      .call(g => g.select(".domain").remove());
+  svg.append("g").attr("class", "axis").attr("transform", `translate(${m.left},0)`)
+      .call(d3.axisLeft(y).ticks(4, "~s"));
+  svg.append("g").attr("class", "axis").attr("transform", `translate(0,${height - m.bottom})`)
+      .call(d3.axisBottom(x).ticks(10).tickFormat(d3.format("d")));
+  svg.append("text").attr("class", "axis-label").attr("x", m.left).attr("y", 14)
+      .text("Acres burned per year, all U.S. counties");
+
+  // Shade the years from the newer source
+  const split = 2020;
+  if (x.domain()[1] >= split) {
+    svg.append("rect").attr("x", x(split - 0.5)).attr("width", x(x.domain()[1]) - x(split - 0.5))
+        .attr("y", m.top).attr("height", height - m.top - m.bottom).attr("fill", "rgba(0,0,0,0.05)");
+  }
+
+  svg.append("path").datum(data).attr("fill", "rgba(230, 97, 1, 0.15)")
+      .attr("d", d3.area().x(d => x(d.year)).y0(y(0)).y1(d => y(d.acres)));
+  svg.append("path").datum(data).attr("fill", "none").attr("stroke", "#e66101").attr("stroke-width", 2.5)
+      .attr("d", d3.line().x(d => x(d.year)).y(d => y(d.acres)));
+  svg.append("g").selectAll("circle").data(data).join("circle")
+      .attr("cx", d => x(d.year)).attr("cy", d => y(d.acres)).attr("r", 3.5).attr("fill", "#e66101")
+      .on("mousemove", (event, d) => showTip(event, `<b>${d.year}</b><br>${fmt.int(d.acres)} acres burned`))
+      .on("mouseleave", hideTip);
+
+  // Annotations: the worst year, and the change of source
+  const peak = d3.greatest(data, d => d.acres);
+  annotate(svg, {
+    x: x(peak.year) < width / 2 ? x(peak.year) + 16 : x(peak.year) - 16, y: m.top + 4, width: 200,
+    anchor: x(peak.year) < width / 2 ? "start" : "end", to: [x(peak.year), y(peak.acres)],
+    title: `Worst year: ${peak.year}`, text: `${fmt.int(peak.acres)} acres`,
+  });
+  if (x.domain()[1] >= split) {
+    annotate(svg, {
+      x: width - m.right - 8, y: height - m.bottom - 60, width: 250, anchor: "end",
+      title: "Fire records change source in 2020",
+      text: "Shaded years come from a different perimeter dataset, so compare them with care.",
+    });
+  }
+}
