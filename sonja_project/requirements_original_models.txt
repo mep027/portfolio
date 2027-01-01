@@ -1,0 +1,8 @@
+# Only for the "Original models (free)" choice. This is a large download.
+# Install with: python -m pip install -r requirements_original_models.txt
+torch
+transformers
+sentence-transformers
+bertopic
+umap-learn
+hdbscan

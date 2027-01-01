@@ -1,0 +1,7 @@
+# Black-and-white theme to match the Cargo layout (buttons, radio, slider)
+[theme]
+base = "light"
+primaryColor = "#262626"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f2f2f2"
+textColor = "#262626"

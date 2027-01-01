@@ -1,0 +1,13 @@
+# Everything the app needs, except the optional "Original models".
+# Install with: python -m pip install -r requirements.txt
+streamlit
+pandas
+numpy
+requests
+tqdm
+scikit-learn
+apify-client
+faster-whisper
+ollama
+openai
+spacy

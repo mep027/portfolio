@@ -1,3 +1,11 @@
    node_modules/rec-poroject/
 .DS_Store
 rec-poroject/
+
+secrets.toml
+sonja_archive.db
+sonja_project copy/
+sonja_project/audio/
+sonja_project/videos/
+sonja_project/*.csv
+__pycache__/
